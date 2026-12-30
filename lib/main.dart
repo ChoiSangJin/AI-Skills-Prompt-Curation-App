@@ -26,7 +26,7 @@ class Store {
   // their own table so refreshing the cache never discards paid summaries.
   static Future<void> _createV2(DatabaseExecutor db) async {
     await db.execute(
-        'CREATE TABLE cached_repos(repo_name TEXT NOT NULL, feed TEXT NOT NULL, topic_category TEXT NOT NULL, repo_url TEXT NOT NULL, star_count INTEGER NOT NULL, original_description TEXT, language TEXT, topics TEXT, pushed_at TEXT, updated_at INTEGER NOT NULL, PRIMARY KEY(repo_name, feed, topic_category))');
+        'CREATE TABLE cached_repos(repo_name TEXT NOT NULL, feed TEXT NOT NULL, topic_category TEXT NOT NULL, repo_url TEXT NOT NULL, star_count INTEGER NOT NULL, original_description TEXT, language TEXT, topics TEXT, pushed_at TEXT, license TEXT, updated_at INTEGER NOT NULL, PRIMARY KEY(repo_name, feed, topic_category))');
     await db.execute(
         'CREATE TABLE IF NOT EXISTS summaries(repo_name TEXT PRIMARY KEY, use_case_summary TEXT NOT NULL, target_audience TEXT NOT NULL, execution_snippet TEXT NOT NULL)');
     // Bookmarks keep a JSON snapshot so they survive cache refreshes.
@@ -40,7 +40,7 @@ class Store {
   }
 
   static Future<Database> open() async =>
-      openDatabase(p.join(await getDatabasesPath(), 'curation.db'), version: 2,
+      openDatabase(p.join(await getDatabasesPath(), 'curation.db'), version: 3,
           onCreate: (db, _) async {
         await _createV2(db);
         await db.execute(
@@ -53,6 +53,8 @@ class Store {
               'INSERT INTO summaries SELECT repo_name, use_case_summary, target_audience, execution_snippet FROM cached_repos WHERE use_case_summary IS NOT NULL');
           await db.execute('DROP TABLE cached_repos');
           await _createV2(db);
+        } else if (oldVersion < 3) {
+          await db.execute('ALTER TABLE cached_repos ADD COLUMN license TEXT');
         }
       });
 }
@@ -137,6 +139,7 @@ class _HomeState extends State<Home> {
   bool hasKey = false;
   // Cached rising repos for the overview card, whatever feed is selected.
   List<Map<String, dynamic>> risingTop = [];
+  Map<String, dynamic> dailyIssues = {};
   Map<String, dynamic>? recipe;
   String recipeTitle = '';
   bool recipeIsSample = false;
@@ -198,6 +201,25 @@ class _HomeState extends State<Home> {
     }
   }
 
+  Map<String, dynamic> repoRow(
+      Map<String, dynamic> item, String categoryName, int updatedAt) {
+    final license = item['license'] as Map<String, dynamic>?;
+    final spdx = license?['spdx_id'];
+    return {
+      'repo_name': item['full_name'],
+      'feed': feed.name,
+      'topic_category': categoryName,
+      'repo_url': item['html_url'],
+      'star_count': item['stargazers_count'],
+      'original_description': item['description'] ?? '',
+      'language': item['language'],
+      'topics': jsonEncode(item['topics'] ?? []),
+      'pushed_at': item['pushed_at'],
+      'license': spdx == 'NOASSERTION' ? (license?['name']) : spdx,
+      'updated_at': updatedAt,
+    };
+  }
+
   Future<void> replaceCategory(
       Database db, int index, List<dynamic> items, int updatedAt) async {
     const where = 'feed = ? AND topic_category = ?';
@@ -205,18 +227,8 @@ class _HomeState extends State<Home> {
     await db.transaction((txn) async {
       await txn.delete('cached_repos', where: where, whereArgs: args);
       for (final item in items) {
-        await txn.insert('cached_repos', {
-          'repo_name': item['full_name'],
-          'feed': feed.name,
-          'topic_category': categoryNames[index],
-          'repo_url': item['html_url'],
-          'star_count': item['stargazers_count'],
-          'original_description': item['description'] ?? '',
-          'language': item['language'],
-          'topics': jsonEncode(item['topics'] ?? []),
-          'pushed_at': item['pushed_at'],
-          'updated_at': updatedAt
-        });
+        await txn.insert(
+            'cached_repos', repoRow(item, categoryNames[index], updatedAt));
         await txn.insert('seen_repos',
             {'repo_name': item['full_name'], 'first_seen_at': updatedAt},
             conflictAlgorithm: ConflictAlgorithm.ignore);
@@ -258,10 +270,17 @@ class _HomeState extends State<Home> {
             }
           }
         }
+        if (dailyIssues.isEmpty) await refreshDaily(db);
         if (needsRefresh) {
           try {
             final shared = await fetchSharedTrending(feed);
             final updatedAt = shared.generatedAt.millisecondsSinceEpoch;
+            if (shared.daily != null) {
+              await db.insert('meta',
+                  {'key': 'daily_issues', 'value': jsonEncode(shared.daily)},
+                  conflictAlgorithm: ConflictAlgorithm.replace);
+              await refreshDaily(db);
+            }
             for (var i = 0; i < categoryNames.length; i++) {
               await replaceCategory(
                   db, i, shared.categories[categoryNames[i]]!, updatedAt);
@@ -284,6 +303,92 @@ class _HomeState extends State<Home> {
             conflictAlgorithm: ConflictAlgorithm.replace);
         await refreshLocal(db);
       });
+
+  Future<void> refreshDaily(Database db) async {
+    final rows =
+        await db.query('meta', where: 'key = ?', whereArgs: ['daily_issues']);
+    if (rows.isNotEmpty && mounted) {
+      setState(() {
+        dailyIssues =
+            jsonDecode(rows.first['value'] as String) as Map<String, dynamic>;
+      });
+    }
+  }
+
+  void openDailyPick(Map<String, dynamic> pick, String day) async {
+    final item = pick['repo'] as Map<String, dynamic>;
+    final repo = repoRow(item, item['category'] as String,
+        DateTime.parse('${day}T00:00:00+09:00').millisecondsSinceEpoch);
+    final db = await Store.open();
+    final summary = await db.query('summaries',
+        where: 'repo_name = ?', whereArgs: [repo['repo_name']]);
+    if (mounted) {
+      openDetail({
+        ...repo,
+        if (summary.isNotEmpty) ...summary.first,
+        'selection_reason': dailyReason(pick),
+      });
+    }
+  }
+
+  String dailyReason(Map<String, dynamic> pick) => switch (pick['kind']) {
+        'new' => '신규 등록 · ${pick['evidence']}',
+        'growth' => '직전 수집 대비 스타 +${pick['evidence']}',
+        _ =>
+          '최근 업데이트 · ${DateTime.parse(pick['evidence'] as String).toUtc().add(const Duration(hours: 9)).toIso8601String().substring(0, 10)}',
+      };
+
+  Widget dailyIssue(String day) =>
+      Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        for (final Map<String, dynamic> pick in dailyIssues[day] as List)
+          ListTile(
+            dense: true,
+            title: Text(pick['repo']['full_name'] as String),
+            subtitle: Text(dailyReason(pick)),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => openDailyPick(pick, day),
+          ),
+      ]);
+
+  Widget dailySection() {
+    final days = dailyIssues.keys.toList()..sort((a, b) => b.compareTo(a));
+    final today = DateTime.now()
+        .toUtc()
+        .add(const Duration(hours: 9))
+        .toIso8601String()
+        .substring(0, 10);
+    final latest = days.first;
+    return Card(
+      margin: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        ListTile(
+          title: Text(latest == today
+              ? '오늘의 추천 ${(dailyIssues[latest] as List).length}개'
+              : '최근 추천'),
+          subtitle: Text(latest),
+          trailing: days.length > 1
+              ? TextButton(
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                        builder: (_) => Scaffold(
+                              appBar: AppBar(title: const Text('지난 추천')),
+                              body: ListView.builder(
+                                itemCount: days.length - 1,
+                                itemBuilder: (_, index) => ExpansionTile(
+                                  title: Text(days[index + 1]),
+                                  children: [dailyIssue(days[index + 1])],
+                                ),
+                              ),
+                            )),
+                  ),
+                  child: const Text('지난 추천'),
+                )
+              : null,
+        ),
+        dailyIssue(latest),
+      ]),
+    );
+  }
 
   // Reload everything shown from the local database.
   Future<void> refreshLocal(Database db) async {
@@ -441,6 +546,8 @@ class _HomeState extends State<Home> {
     return RefreshIndicator(
         onRefresh: () => load(force: true),
         child: ListView(padding: const EdgeInsets.only(bottom: 16), children: [
+          if (category == 0 && search.isEmpty && dailyIssues.isNotEmpty)
+            dailySection(),
           Padding(
               padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
               child: TextField(

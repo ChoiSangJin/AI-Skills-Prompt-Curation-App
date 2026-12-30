@@ -30,7 +30,8 @@ const publicCacheUrl =
 class SharedTrending {
   final DateTime generatedAt;
   final Map<String, List<dynamic>> categories;
-  const SharedTrending(this.generatedAt, this.categories);
+  final Map<String, dynamic>? daily;
+  const SharedTrending(this.generatedAt, this.categories, {this.daily});
 }
 
 /// One public request replaces the 11 unauthenticated GitHub Search requests
@@ -62,7 +63,9 @@ Future<SharedTrending> fetchSharedTrending(Feed feed,
       if (items is! List) throw const FormatException('Invalid public cache');
       categories[name] = items;
     }
-    return SharedTrending(generatedAt, categories);
+    final daily = data['daily'];
+    return SharedTrending(generatedAt, categories,
+        daily: daily is Map<String, dynamic> ? daily : null);
   } finally {
     if (owned) client.close();
   }
