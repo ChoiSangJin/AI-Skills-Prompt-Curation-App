@@ -99,6 +99,11 @@ class _RepoDetailState extends State<RepoDetail> {
           Text(hasSummary ? '한국어 AI 요약' : '한국어 빠른 안내',
               style: const TextStyle(fontWeight: FontWeight.bold)),
           Text(koreanQuickGuide(repo)),
+          if (repo['selection_reason'] case final String reason) ...[
+            const SizedBox(height: 8),
+            const Text('선정 이유', style: TextStyle(fontWeight: FontWeight.bold)),
+            Text(reason),
+          ],
           const SizedBox(height: 8),
           const Text('GitHub 원문 설명',
               style: TextStyle(fontWeight: FontWeight.bold)),
@@ -107,6 +112,7 @@ class _RepoDetailState extends State<RepoDetail> {
           Wrap(spacing: 8, runSpacing: 4, children: [
             Chip(label: Text('★ ${compact(repo['star_count'] as int)}')),
             Chip(label: Text(repo['topic_category'])),
+            Chip(label: Text("라이선스 ${repo['license'] ?? '미표기'}")),
             if (repo['language'] != null) Chip(label: Text(repo['language'])),
             if (pushed != null)
               Chip(
