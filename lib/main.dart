@@ -135,10 +135,9 @@ class _HomeState extends State<Home> {
   int? lastVisit;
   bool visitLoaded = false;
   String search = '';
+  final searchInput = TextEditingController();
   bool sortByUpdated = false;
   bool hasKey = false;
-  // Cached rising repos for the overview card, whatever feed is selected.
-  List<Map<String, dynamic>> risingTop = [];
   Map<String, dynamic> dailyIssues = {};
   Map<String, dynamic>? recipe;
   String recipeTitle = '';
@@ -175,6 +174,7 @@ class _HomeState extends State<Home> {
 
   @override
   void dispose() {
+    searchInput.dispose();
     keyInput.dispose();
     task.dispose();
     super.dispose();
@@ -338,17 +338,48 @@ class _HomeState extends State<Home> {
           '최근 업데이트 · ${DateTime.parse(pick['evidence'] as String).toUtc().add(const Duration(hours: 9)).toIso8601String().substring(0, 10)}',
       };
 
-  Widget dailyIssue(String day) =>
-      Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        for (final Map<String, dynamic> pick in dailyIssues[day] as List)
-          ListTile(
-            dense: true,
-            title: Text(pick['repo']['full_name'] as String),
-            subtitle: Text(dailyReason(pick)),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => openDailyPick(pick, day),
-          ),
-      ]);
+  Widget dailyPickTile(Map<String, dynamic> pick, String day,
+      {required bool compactCard}) {
+    final theme = Theme.of(context);
+    final item = pick['repo'] as Map<String, dynamic>;
+    final fullName = item['full_name'] as String;
+    final guide = koreanQuickGuide({
+      'topic_category': item['category'],
+      'topics': item['topics'],
+    }).split('. ').first;
+    final reason = compactCard
+        ? switch (pick['kind']) {
+            'new' => '새로 등록',
+            'growth' => '스타 +${pick['evidence']}',
+            _ => '최근 업데이트',
+          }
+        : dailyReason(pick);
+
+    return ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+      title: Text(
+        fullName,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style:
+            theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+      ),
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const SizedBox(height: 3),
+          Text(guide.endsWith('.') ? guide : '$guide.',
+              style: theme.textTheme.bodyMedium,
+              maxLines: compactCard ? 2 : null,
+              overflow: compactCard ? TextOverflow.ellipsis : null),
+          const SizedBox(height: 4),
+          Text(reason, style: theme.textTheme.labelMedium),
+        ],
+      ),
+      trailing: const Icon(Icons.chevron_right),
+      onTap: () => openDailyPick(pick, day),
+    );
+  }
 
   Widget dailySection() {
     final days = dailyIssues.keys.toList()..sort((a, b) => b.compareTo(a));
@@ -358,36 +389,74 @@ class _HomeState extends State<Home> {
         .toIso8601String()
         .substring(0, 10);
     final latest = days.first;
-    return Card(
-      margin: const EdgeInsets.fromLTRB(12, 4, 12, 8),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        ListTile(
-          title: Text(latest == today
-              ? '오늘의 추천 ${(dailyIssues[latest] as List).length}개'
-              : '최근 추천'),
-          subtitle: Text(latest),
-          trailing: days.length > 1
-              ? TextButton(
-                  onPressed: () => Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                        builder: (_) => Scaffold(
-                              appBar: AppBar(title: const Text('지난 추천')),
-                              body: ListView.builder(
-                                itemCount: days.length - 1,
-                                itemBuilder: (_, index) => ExpansionTile(
-                                  title: Text(days[index + 1]),
-                                  children: [dailyIssue(days[index + 1])],
-                                ),
-                              ),
-                            )),
-                  ),
-                  child: const Text('지난 추천'),
-                )
-              : null,
-        ),
-        dailyIssue(latest),
-      ]),
+    final title = latest == today ? '오늘의 추천' : '최근 추천';
+    final picks = (dailyIssues[latest] as List).cast<Map<String, dynamic>>();
+    if (picks.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(left: 4),
+                child:
+                    Text(title, style: Theme.of(context).textTheme.titleMedium),
+              ),
+              TextButton(
+                onPressed: () => openDailyIssues(days, title),
+                child: Text('추천 ${picks.length}개 보기'),
+              ),
+            ],
+          ),
+          Card(
+            margin: EdgeInsets.zero,
+            clipBehavior: Clip.antiAlias,
+            color: Theme.of(context).colorScheme.primaryContainer,
+            child: dailyPickTile(picks.first, latest, compactCard: true),
+          ),
+        ],
+      ),
     );
+  }
+
+  void openDailyIssues(List<String> days, String title) {
+    final issues = dailyIssues;
+    final latest = days.first;
+    Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (context) => Scaffold(
+        appBar: AppBar(title: Text(title)),
+        body: ListView(
+          padding: const EdgeInsets.fromLTRB(12, 4, 12, 16),
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+              child:
+                  Text(latest, style: Theme.of(context).textTheme.labelLarge),
+            ),
+            for (final Map<String, dynamic> pick in issues[latest] as List)
+              Card(child: dailyPickTile(pick, latest, compactCard: false)),
+            if (days.length > 1)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 16, 12, 4),
+                child: Text('지난 추천',
+                    style: Theme.of(context).textTheme.titleMedium),
+              ),
+            for (final day in days.skip(1))
+              ExpansionTile(
+                title: Text(day),
+                children: [
+                  for (final Map<String, dynamic> pick in issues[day] as List)
+                    dailyPickTile(pick, day, compactCard: false),
+                ],
+              ),
+          ],
+        ),
+      ),
+    ));
   }
 
   // Reload everything shown from the local database.
@@ -399,8 +468,6 @@ class _HomeState extends State<Home> {
     final marked = await db.rawQuery(
         'SELECT b.data, s.use_case_summary, s.target_audience, s.execution_snippet FROM bookmarks b LEFT JOIN summaries s ON s.repo_name = b.repo_name ORDER BY b.created_at DESC');
     final seen = await db.query('seen_repos');
-    final rising = await db.rawQuery(
-        "SELECT repo_name, MAX(star_count) AS star_count FROM cached_repos WHERE feed = 'rising' GROUP BY repo_name ORDER BY star_count DESC LIMIT 5");
     if (mounted)
       setState(() {
         repos = rows;
@@ -416,7 +483,6 @@ class _HomeState extends State<Home> {
           for (final row in seen)
             row['repo_name'] as String: row['first_seen_at'] as int
         };
-        risingTop = rising;
       });
   }
 
@@ -546,20 +612,31 @@ class _HomeState extends State<Home> {
     return RefreshIndicator(
         onRefresh: () => load(force: true),
         child: ListView(padding: const EdgeInsets.only(bottom: 16), children: [
-          if (category == 0 && search.isEmpty && dailyIssues.isNotEmpty)
-            dailySection(),
           Padding(
               padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
               child: TextField(
+                  controller: searchInput,
+                  textInputAction: TextInputAction.search,
                   decoration: InputDecoration(
                       isDense: true,
                       prefixIcon: const Icon(Icons.search),
-                      hintText: '이름·한국어 목적 검색',
-                      fillColor: Colors.white,
+                      suffixIcon: search.isEmpty
+                          ? null
+                          : IconButton(
+                              tooltip: '검색어 지우기',
+                              icon: const Icon(Icons.clear),
+                              onPressed: () {
+                                searchInput.clear();
+                                setState(() => search = '');
+                              }),
+                      hintText: '저장소 이름이나 용도 검색',
+                      fillColor: Theme.of(context).colorScheme.surface,
                       border: OutlineInputBorder(
                           borderRadius: BorderRadius.circular(28),
                           borderSide: BorderSide.none)),
-                  onChanged: (v) => setState(() => search = v))),
+                  onChanged: (_) => setState(() => search = searchInput.text))),
+          if (category == 0 && search.isEmpty && dailyIssues.isNotEmpty)
+            dailySection(),
           Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12),
               child: SegmentedButton<Feed>(
@@ -612,52 +689,12 @@ class _HomeState extends State<Home> {
             const ListTile(
                 title: Text('저장된 저장소가 없습니다'),
                 subtitle: Text('GitHub 자료는 Gemini 키 없이 볼 수 있어요.')),
-          if (category == 0 && search.isEmpty) overview(),
+          if (repos.isNotEmpty && list.isEmpty)
+            ListTile(
+              title: Text(search.isEmpty ? '이 카테고리에 자료가 없습니다' : '검색 결과가 없습니다'),
+            ),
           for (final repo in list) repoCard(repo)
         ]));
-  }
-
-  // At-a-glance summary so users need not scan the whole list each visit.
-  Widget overview() {
-    final fresh = visibleRepos().where(isNew).length;
-    if (fresh == 0 && risingTop.isEmpty) return const SizedBox.shrink();
-    final theme = Theme.of(context);
-    return Card(
-        color: theme.colorScheme.primaryContainer,
-        child: Padding(
-            padding: const EdgeInsets.all(14),
-            child:
-                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Row(children: [
-                const Icon(Icons.local_fire_department, size: 18),
-                const SizedBox(width: 6),
-                Text('한눈에 보기',
-                    style: theme.textTheme.titleSmall
-                        ?.copyWith(fontWeight: FontWeight.w700)),
-                const Spacer(),
-                if (fresh > 0) badge('NEW $fresh'),
-              ]),
-              const SizedBox(height: 6),
-              if (risingTop.isNotEmpty)
-                for (final (i, r) in risingTop.indexed)
-                  Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 2),
-                      child: Row(children: [
-                        SizedBox(
-                            width: 20,
-                            child: Text('${i + 1}',
-                                style: const TextStyle(
-                                    fontWeight: FontWeight.w700))),
-                        Expanded(
-                            child: Text(r['repo_name'] as String,
-                                maxLines: 1, overflow: TextOverflow.ellipsis)),
-                        Text('★ ${compact(r['star_count'] as int)}',
-                            style: theme.textTheme.bodySmall),
-                      ]))
-              else
-                Text('급상승 탭을 열면 최근 30일 Top 5가 표시돼요.',
-                    style: theme.textTheme.bodySmall),
-            ])));
   }
 
   Widget badge(String text) => Container(
